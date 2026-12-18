@@ -24,12 +24,4 @@ output "website_url" {
   value       = "http://${azurerm_public_ip.lb.ip_address}"
 }
 
-output "vm_scale_set_id" {
-  description = "Azure VM Scale Set resource ID"
-  value       = azurerm_linux_virtual_machine_scale_set.main.id
-}
 
-output "vm_scale_set_capacity" {
-  description = "Configured desired number of VM instances"
-  value       = azurerm_linux_virtual_machine_scale_set.main.instances
-}

@@ -126,8 +126,7 @@ resource "azurerm_lb_rule" "http" {
   disable_outbound_snat          = true
 }
 
-# Allow VM instances to reach package repositories and other
-# public endpoints using the load balancer's outbound rule.
+# Preserve existing outbound rule name
 resource "azurerm_lb_outbound_rule" "main" {
   name                     = "vmss-outbound"
   loadbalancer_id          = azurerm_lb.main.id
@@ -143,22 +142,51 @@ resource "azurerm_lb_outbound_rule" "main" {
 }
 
 # -------------------------
-# Linux Virtual Machine Scale Set
+# Standalone VM Network Interface
 # -------------------------
 
-resource "azurerm_linux_virtual_machine_scale_set" "main" {
-  name                = "${var.project_name}-vmss"
+resource "azurerm_network_interface" "main" {
+  name                = "${var.project_name}-vm-nic"
+  location            = azurerm_resource_group.main.location
+  resource_group_name = azurerm_resource_group.main.name
+
+  ip_configuration {
+    name                          = "internal"
+    primary                       = true
+    subnet_id                     = azurerm_subnet.main.id
+    private_ip_address_allocation = "Dynamic"
+  }
+
+  tags = {
+    project    = var.project_name
+    managed_by = "terraform"
+  }
+}
+
+# Associate NIC with Load Balancer backend pool
+resource "azurerm_network_interface_backend_address_pool_association" "main" {
+  network_interface_id    = azurerm_network_interface.main.id
+  ip_configuration_name   = "internal"
+  backend_address_pool_id = azurerm_lb_backend_address_pool.main.id
+}
+
+# -------------------------
+# Standalone Linux Virtual Machine
+# -------------------------
+
+resource "azurerm_linux_virtual_machine" "main" {
+  name                = "${var.project_name}-vm"
+  computer_name       = "autoscale-vm"
   resource_group_name = azurerm_resource_group.main.name
   location            = azurerm_resource_group.main.location
-
-  sku       = var.vm_size
-  instances = var.vm_count
-  zones     = [var.availability_zone]
+  size                = var.vm_size
 
   admin_username                  = var.admin_username
   disable_password_authentication = true
-  upgrade_mode                    = "Manual"
-  overprovision                   = false
+
+  network_interface_ids = [
+    azurerm_network_interface.main.id
+  ]
 
   admin_ssh_key {
     username   = var.admin_username
@@ -166,6 +194,7 @@ resource "azurerm_linux_virtual_machine_scale_set" "main" {
   }
 
   os_disk {
+    name                 = "${var.project_name}-os-disk"
     caching              = "ReadWrite"
     storage_account_type = "Standard_LRS"
   }
@@ -177,26 +206,13 @@ resource "azurerm_linux_virtual_machine_scale_set" "main" {
     version   = var.os_version
   }
 
-  network_interface {
-    name    = "${var.project_name}-vmss-nic"
-    primary = true
-
-    ip_configuration {
-      name      = "internal"
-      primary   = true
-      subnet_id = azurerm_subnet.main.id
-
-      load_balancer_backend_address_pool_ids = [
-        azurerm_lb_backend_address_pool.main.id
-      ]
-    }
-  }
-
   custom_data = base64encode(<<-CLOUDINIT
     #cloud-config
     package_update: true
+
     packages:
       - nginx
+
     write_files:
       - path: /var/www/html/index.html
         permissions: "0644"
@@ -210,13 +226,22 @@ resource "azurerm_linux_virtual_machine_scale_set" "main" {
           </head>
           <body>
             <h1>AutoScale Cloud Controller</h1>
-            <p>Website served by an Azure VM Scale Set instance.</p>
+            <p>Website served by a standalone Azure Linux VM.</p>
           </body>
           </html>
+
+      - path: /var/www/html/health
+        permissions: "0644"
+        content: "healthy"
+
     runcmd:
       - systemctl enable --now nginx
   CLOUDINIT
   )
+
+  depends_on = [
+    azurerm_network_interface_backend_address_pool_association.main
+  ]
 
   tags = {
     project    = var.project_name
